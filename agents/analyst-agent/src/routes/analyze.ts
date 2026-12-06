@@ -23,6 +23,7 @@ type JobState = {
   jobId: string;
   status: "awaiting_payment" | "processing" | "completed" | "failed";
   payload: X402PaymentRequest["payload"];
+  invoice?: X402Invoice; // kept so a retried request gets the same invoice back
   result?: SentimentResult;
   proofHash?: string;
   startedAt?: number;
@@ -67,11 +68,30 @@ analyzeRouter.post("/analyze", async (req: Request, res: Response) => {
     return;
   }
 
+  // A retry of the same job id must not reset the job or mint a second invoice.
+  // WHY: the old code overwrote jobStore here, so a delayed confirm for the first
+  // invoice would 404, and a retry after payment would restart a running job.
+  const existing = jobStore.get(jobId);
+  if (existing) {
+    if (existing.status === "awaiting_payment" && existing.invoice) {
+      log.info("402 re-issued for repeated job id", { jobId, invoiceId: existing.invoiceId });
+      res.status(402).json(build402(existing.invoice, agentCtx));
+      return;
+    }
+    res.status(409).json({
+      error: "job_exists",
+      jobId,
+      status: existing.status,
+      trackingUrl: `/api/v1/jobs/${jobId}/status`,
+    });
+    return;
+  }
+
   const invoiceId = uuidv4();
   const expiresAt = Math.floor(Date.now() / 1000) + 300; // 5 min
   const amountLamports = 500_000; // 0.0005 SOL per job
 
-  const programId = process.env["PROGRAM_ID"] ?? "Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS";
+  const programId = programIdFromEnv();
   const walletPubkey = agentCtx.wallet.publicKey.toBase58();
 
   const invoice: X402Invoice = {
@@ -91,11 +111,19 @@ analyzeRouter.post("/analyze", async (req: Request, res: Response) => {
     jobId,
     status: "awaiting_payment",
     payload: body.payload,
+    invoice,
   });
 
   log.info("402 issued", { invoiceId, jobId, agentId, symbols: body.payload.symbols });
 
-  const response402: X402Response402 = {
+  res.status(402).json(build402(invoice, agentCtx));
+});
+
+const programIdFromEnv = (): string =>
+  process.env["PROGRAM_ID"] ?? "Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS";
+
+function build402(invoice: X402Invoice, _ctx: AgentContext): X402Response402 {
+  return {
     x402Version: "1.0",
     status: 402,
     invoice,
@@ -103,13 +131,17 @@ analyzeRouter.post("/analyze", async (req: Request, res: Response) => {
       {
         type: "solana_escrow",
         network: (process.env["SOLANA_CLUSTER"] as "devnet" | "mainnet-beta") ?? "devnet",
-        programId,
+        programId: invoice.escrowProgramId,
       },
     ],
   };
+}
 
-  res.status(402).json(response402);
-});
+/** Test hook: clear in-memory state between runs. */
+export const __resetAnalystStateForTests = (): void => {
+  jobStore.clear();
+  usedInvoiceIds.clear();
+};
 
 // ── POST /api/v1/analyze/confirm — Phase 3: Verify escrow + start inference ──
 analyzeRouter.post("/analyze/confirm", async (req: Request, res: Response) => {
