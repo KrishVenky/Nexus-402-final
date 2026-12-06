@@ -15,6 +15,7 @@ import { createLogger } from "../../../shared/logger";
 import { X402_TIMEOUT_CONFIG, getBackoffDelay, sleep } from "../../../shared/timeout-config";
 import { NexusAnchorClient } from "../../../shared/anchor-client";
 import { generateJobId, hexToBytes32, sha256Hex, constantTimeEqual } from "../../../shared/crypto";
+import { deriveJobId, IdempotencyLedger } from "../../../shared/idempotency";
 import {
   X402PaymentRequest,
   X402Response402,
@@ -48,17 +49,70 @@ export type X402JobResult = {
 } | {
   success: false;
   jobId: string;
-  reason: "invoice_timeout" | "escrow_failed" | "inference_timeout" | "proof_mismatch" | "cancelled";
+  reason:
+    | "invoice_timeout"
+    | "escrow_failed"
+    | "inference_timeout"
+    | "proof_mismatch"
+    | "cancelled"
+    // Same idempotency key already used: no new escrow was locked.
+    | "duplicate_in_flight"
+    | "duplicate_completed";
   error: string;
 };
+
+export type X402JobOptions = {
+  /** Caller-supplied key. A retry with the same key never locks a second escrow. */
+  idempotencyKey?: string;
+  ledger?: IdempotencyLedger;
+};
+
+// Process-wide ledger; set IDEMPOTENCY_STORE_PATH to survive restarts.
+const defaultLedger = new IdempotencyLedger(process.env["IDEMPOTENCY_STORE_PATH"]);
 
 export const executeX402Job = async (
   wallet: Keypair,
   analystEndpoint: string,
   request: X402PaymentRequest,
-  workerPubkey: PublicKey
+  workerPubkey: PublicKey,
+  opts: X402JobOptions = {}
 ): Promise<X402JobResult> => {
-  const jobId = generateJobId();
+  const key = opts.idempotencyKey;
+  const ledger = opts.ledger ?? defaultLedger;
+  const jobId = key ? deriveJobId(wallet.publicKey.toBase58(), key) : generateJobId();
+
+  if (key) {
+    const { entry, created } = ledger.begin(key, jobId);
+    if (!created) {
+      log.warn("Duplicate idempotency key: no new escrow locked", { key, status: entry.status });
+      return {
+        success: false,
+        jobId: entry.jobId,
+        reason: entry.status === "completed" ? "duplicate_completed" : "duplicate_in_flight",
+        error:
+          entry.status === "completed"
+            ? `Already completed (proof_hash ${entry.proofHash ?? "unknown"})`
+            : "A job with this idempotency key is still in flight",
+      };
+    }
+  }
+
+  const result = await runX402Job(wallet, analystEndpoint, request, workerPubkey, jobId);
+
+  if (key) {
+    if (result.success) ledger.complete(key, result.proofHash);
+    else ledger.fail(key, `${result.reason}: ${result.error}`);
+  }
+  return result;
+};
+
+const runX402Job = async (
+  wallet: Keypair,
+  analystEndpoint: string,
+  request: X402PaymentRequest,
+  workerPubkey: PublicKey,
+  jobId: string
+): Promise<X402JobResult> => {
   const client = new NexusAnchorClient(wallet);
 
   log.info("x402 job started", { jobId, analystEndpoint });

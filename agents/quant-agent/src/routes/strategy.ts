@@ -42,16 +42,23 @@ strategyRouter.get("/status", (_req: Request, res: Response) => {
 // ── POST /api/v1/strategy/trigger — Kick off full A2A cycle ─────────────────
 strategyRouter.post("/trigger", async (req: Request, res: Response) => {
   const wallet = (req as Request & { wallet: Keypair }).wallet;
-  const { symbols = ["BTC", "ETH", "SOL"], lookbackHours = 24 } = req.body as {
+  const {
+    symbols = ["BTC", "ETH", "SOL"],
+    lookbackHours = 24,
+    idempotencyKey: bodyKey,
+  } = req.body as {
     symbols?: string[];
     lookbackHours?: number;
+    idempotencyKey?: string;
   };
+  // Header wins over body, same convention as other payment APIs.
+  const idempotencyKey = (req.headers["idempotency-key"] as string | undefined) ?? bodyKey;
 
-  log.info("Strategy trigger", { symbols, lookbackHours });
-  res.json({ status: "started", symbols, lookbackHours });
+  log.info("Strategy trigger", { symbols, lookbackHours, idempotent: Boolean(idempotencyKey) });
+  res.json({ status: "started", symbols, lookbackHours, idempotencyKey: idempotencyKey ?? null });
 
   // ── Run async — don't hold the HTTP connection ────────────────────────────
-  runStrategyAsync(wallet, symbols, lookbackHours).catch((err: Error) => {
+  runStrategyAsync(wallet, symbols, lookbackHours, idempotencyKey).catch((err: Error) => {
     log.error("Strategy cycle failed", { error: err.message });
   });
 });
@@ -59,7 +66,8 @@ strategyRouter.post("/trigger", async (req: Request, res: Response) => {
 async function runStrategyAsync(
   wallet: Keypair,
   symbols: string[],
-  lookbackHours: number
+  lookbackHours: number,
+  idempotencyKey?: string
 ): Promise<void> {
   const analystEndpoint = process.env["ANALYST_AGENT_ENDPOINT"] ?? "http://localhost:3002";
   const workerPubkeyStr = process.env["ANALYST_WALLET_PUBKEY"];
@@ -77,7 +85,9 @@ async function runStrategyAsync(
     sla: { maxLatencyMs: 30_000, minConfidence: 0.75 },
   };
 
-  const jobResult = await executeX402Job(wallet, analystEndpoint, request, workerPubkey);
+  const jobResult = await executeX402Job(wallet, analystEndpoint, request, workerPubkey, {
+    idempotencyKey,
+  });
   strategyRuns.set(jobResult.jobId, {
     jobId: jobResult.jobId,
     status: jobResult.success ? "completed" : "failed",
