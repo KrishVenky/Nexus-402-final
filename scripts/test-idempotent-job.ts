@@ -72,6 +72,7 @@ async function main(): Promise<void> {
     });
     assert.strictEqual(first.success, true, JSON.stringify(first));
     assert.strictEqual(escrowLocks, 1);
+    console.log(`PASS 1  first call with key        -> completed, escrow locks = ${escrowLocks}`);
 
     // 2. Retrying with the same key does not lock or pay again.
     const retry = await executeX402Job(quantWallet, "http://127.0.0.1:4102", request, analystWallet.publicKey, {
@@ -83,11 +84,13 @@ async function main(): Promise<void> {
     assert.strictEqual(retry.jobId, first.jobId);
     assert.strictEqual(escrowLocks, 1, "retry must not lock a second escrow");
     assert.strictEqual(jobStore.size, 1);
+    console.log(`PASS 2  retry with the same key     -> ${(retry as any).reason}, escrow locks = ${escrowLocks}`);
 
     // 3. Without a key, a retry still pays twice (the behaviour this feature fixes).
     await executeX402Job(quantWallet, "http://127.0.0.1:4102", request, analystWallet.publicKey, { ledger });
     await executeX402Job(quantWallet, "http://127.0.0.1:4102", request, analystWallet.publicKey, { ledger });
     assert.strictEqual(escrowLocks, 3);
+    console.log(`PASS 3  two calls with no key       -> two new escrows, escrow locks = ${escrowLocks} (old behaviour)`);
 
     // 4. Analyst side: a repeated job id gets the same invoice, then 409 once paid.
     __resetAnalystStateForTests();
@@ -104,6 +107,7 @@ async function main(): Promise<void> {
     const inv1 = ((await r1.json()) as any).invoice.invoiceId;
     const inv2 = ((await r2.json()) as any).invoice.invoiceId;
     assert.strictEqual(inv1, inv2, "repeated job id must return the same invoice");
+    console.log("PASS 4  analyst: repeated job id    -> same invoice returned");
     await fetch("http://127.0.0.1:4102/api/v1/analyze/confirm", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -112,6 +116,7 @@ async function main(): Promise<void> {
     const r3 = await post();
     assert.strictEqual(r3.status, 409);
     assert.strictEqual(((await r3.json()) as any).error, "job_exists");
+    console.log("PASS 5  analyst: job id after pay   -> 409 job_exists");
 
     console.log("idempotent job tests passed: escrow locks =", escrowLocks);
   } finally {
