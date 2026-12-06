@@ -23,6 +23,8 @@ This repository is a continuation of **Nexus-402**, first built 2026-05-03 to 20
 
 To see only the new work: `git log --since=2026-12-03`.
 
+Diff of everything new since the pre-hackathon tag: https://github.com/KrishVenky/Nexus-402-final/compare/pre-hackathon...main
+
 ## How It Works
 
 ```text
