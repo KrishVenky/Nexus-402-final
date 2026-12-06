@@ -12,6 +12,7 @@
     "demo": "concurrently \"npm run dev:quant\" \"npm run dev:analyst\" \"npm run dev:frontend\"",
     "dev:frontend": "cd frontend && npm run dev",
     "test:integration": "ts-node scripts/test-integration.ts",
+    "test:idempotency": "ts-node scripts/test-idempotency.ts && ts-node scripts/test-idempotent-job.ts",
     "anchor:build": "cd anchor && anchor build",
     "anchor:test": "cd anchor && anchor test",
     "anchor:deploy:devnet": "cd anchor && anchor deploy --provider.cluster devnet",
